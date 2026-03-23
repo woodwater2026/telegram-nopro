@@ -61,15 +61,31 @@ cp SKILL.md ~/.claude/skills/telegram-nopro/SKILL.md
 /telegram-nopro
 ```
 
-3. Restart Claude Code, then send any message in the terminal to start the watcher loop.
+3. Restart Claude Code.
 
 4. From Telegram, send a message — Claude should auto-wake and reply within a few seconds.
 
+## Will I miss messages?
+
+**No.** Messages are never lost. The bot writes every incoming message to `msg_inbox/` as a JSON file. These files persist until Claude reads them via `check_inbox`. Even if the watcher isn't running (e.g. between sessions), messages accumulate on disk and will be picked up when the next session starts.
+
+## How does it survive session restarts?
+
+Three hooks provide overlapping coverage so there's no gap:
+
+| Hook | When it fires | Purpose |
+|---|---|---|
+| **SessionStart** | Immediately when Claude Code launches | Starts watcher right away — no need to type anything first |
+| **Stop** | After every model response | Restarts watcher after each reply |
+| **Notification/idle_prompt** | Every ~3-7 min while idle | Restarts watcher if both SessionStart and Stop watchers have timed out |
+
+Each watcher runs for ~11 minutes (the max hook timeout). When one expires, the next idle_prompt fires within minutes and restarts it.
+
 ## Limitations
 
-- **Cold start delay**: After restarting Claude Code, the watcher starts only after Claude's first reply (or after a few minutes via idle_prompt hook).
 - **Plugin updates**: If the Telegram plugin updates, `server.ts` gets overwritten. Re-run `/telegram-nopro` to re-patch.
 - **Single session**: The watcher runs per-session. Only the active Claude Code session responds to Telegram messages.
+- **Max watcher window**: Each watcher instance runs for ~11 minutes. In theory, if idle_prompt doesn't fire for >11 minutes, there could be a brief blind spot. In practice, idle_prompt fires every 3-7 minutes, so this doesn't happen.
 
 ## How it works (detailed)
 
@@ -77,9 +93,7 @@ The official plugin's `handleInbound()` function sends an MCP notification (`not
 
 The patch adds a file-write step before the notification: each message is saved as a timestamped JSON file in `msg_inbox/`. A new `check_inbox` MCP tool reads all pending files, returns them as JSON, and deletes them.
 
-To make this reactive (not polling), a `Stop` hook with `asyncRewake: true` runs after every model response. The hook script checks `msg_inbox/` every 2 seconds for up to 10 minutes. When a file appears, it exits with code 2, which signals Claude Code to wake the model. The model then calls `check_inbox` and replies.
-
-An `idle_prompt` notification hook provides backup coverage during long idle periods.
+To make this reactive (not polling), three hooks with `asyncRewake: true` run the same watcher script. The script checks `msg_inbox/` every 2 seconds for up to ~11 minutes. When a file appears, it exits with code 2, which signals Claude Code to wake the model. The model then calls `check_inbox` and replies. After each reply, the Stop hook restarts the watcher, creating a continuous cycle.
 
 ## License
 

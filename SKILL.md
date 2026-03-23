@@ -6,37 +6,6 @@ This skill patches the plugin to write incoming messages to disk as JSON files, 
 
 ---
 
-## Prerequisites
-
-- Claude Code installed
-- The official `telegram` plugin from `claude-plugins-official` marketplace installed and configured with a bot token
-- A paired Telegram user (via `/telegram:access pair <code>`)
-
-## How it works
-
-```
-Telegram User sends message
-        |
-        v
-Bot receives message (grammy long-poll)
-        |
-        v
-handleInbound() writes JSON to ~/.claude/channels/telegram/msg_inbox/
-        |
-        v
-Stop hook (asyncRewake) polls msg_inbox every 2s
-        |
-        v
-File detected -> exit 2 -> model wakes
-        |
-        v
-Model calls check_inbox -> reads & deletes JSON -> replies via MCP tool
-```
-
-Zero token cost when idle. Sub-3-second response time after the first reply in a session.
-
----
-
 ## Instructions
 
 When this skill is invoked, execute all steps below in order. Do not skip steps. Confirm each step succeeded before moving to the next.
@@ -101,7 +70,7 @@ Find the `tools` array (the list of `{ name: '...', description: '...', inputSch
 
 **Patch C — Add `check_inbox` handler**
 
-Find the `switch` statement that dispatches tool calls by name (the one containing `case 'reply':`, `case 'edit_message':`, etc.). Add the following case **before** `case 'edit_message'`:
+Find the `switch` statement that dispatches tool calls by name (the one containing `case 'send_message':`, `case 'edit_message':`, etc.). Add the following case **before** `case 'edit_message'`:
 
 ```typescript
 case 'check_inbox': {
@@ -158,6 +127,19 @@ Read `~/.claude/settings.json`. Merge the following hooks into the existing sett
 ```json
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Users/<username>/.claude/hooks/telegram-watcher.sh",
+            "asyncRewake": true,
+            "timeout": 660,
+            "statusMessage": "Watching for Telegram messages..."
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
@@ -177,9 +159,10 @@ Read `~/.claude/settings.json`. Merge the following hooks into the existing sett
         "hooks": [
           {
             "type": "command",
-            "command": "ls /Users/<username>/.claude/channels/telegram/msg_inbox/*.json >/dev/null 2>&1 && echo 'New Telegram message(s). Use check_inbox to read.' && exit 2 || exit 0",
+            "command": "/Users/<username>/.claude/hooks/telegram-watcher.sh",
             "asyncRewake": true,
-            "timeout": 5
+            "timeout": 660,
+            "statusMessage": "Watching for Telegram messages..."
           }
         ]
       }
@@ -190,9 +173,14 @@ Read `~/.claude/settings.json`. Merge the following hooks into the existing sett
 
 Replace `/Users/<username>` with the actual home directory. If `settings.json` already has a `hooks` key, merge carefully — do not overwrite existing hook entries for other events.
 
+Three hooks provide overlapping coverage:
+- **SessionStart**: starts watcher immediately when a new session opens (~11 min window)
+- **Stop**: restarts watcher after every model response (~11 min window)
+- **Notification/idle_prompt**: restarts watcher during idle periods (fires every ~3-7 min)
+
 ### Step 4: Ensure .mcp.json has the telegram entry
 
-Read `~/.mcp.json` (create it if it does not exist). Ensure it contains an entry for the `telegram` MCP server. A typical entry looks like:
+Read `~/.mcp.json` (create it if it does not exist). Ensure it contains an entry for the `telegram` MCP server. The entry should point to the plugin cache server.ts. A typical entry looks like:
 
 ```json
 {
